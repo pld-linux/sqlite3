@@ -1,0 +1,58 @@
+# .schema DBNAME.PATTERN matches nothing (3.52.0 regression)
+
+From a6ce3e0fdacdb674d84988614e9e4c54832ad44c Mon Sep 17 00:00:00 2001
+From: stephan <stephan@noemail.net>
+Date: Fri, 11 Dec 2026 13:22:03 +0000
+Subject: [PATCH] Fix a regression in the CLI shell's handling of .schema
+ DBNAME.PATTERN handling, introduced in [7e460ffa5aae88480] (3.52.0) when
+ switching from a formatted string to a non-formatted on. [bugs:1a15ea1851|Bug
+ report 2026-12-11T12:10:25Z].
+
+Upstream: https://github.com/sqlite/sqlite/commit/909d1a78f4585e298886236c77ab4ff14dccc9c6
+---
+ src/shell.c.in   |  2 +-
+ test/shell1.test | 18 ++++++++++++++++++
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/src/shell.c.in b/src/shell.c.in
+index 4004d92..ca1400d 100644
+--- a/src/shell.c.in
++++ b/src/shell.c.in
+@@ -12601,7 +12601,7 @@ static int do_meta_command(const char *zLine, ShellState *p){
+       bGlob = strchr(zName, '*') != 0 || strchr(zName, '?') != 0 ||
+               strchr(zName, '[') != 0;
+       if( strchr(zName, '.') ){
+-        sqlite3_str_appendall(pSql, "lower(format('%%s.%%s',sname,tbl_name))");
++        sqlite3_str_appendall(pSql, "lower(format('%s.%s',sname,tbl_name))");
+       }else{
+         sqlite3_str_appendall(pSql, "lower(tbl_name)");
+       }
+diff --git a/test/shell1.test b/test/shell1.test
+index f801e23..7dea59f 100644
+--- a/test/shell1.test
++++ b/test/shell1.test
+@@ -662,6 +662,24 @@ CREATE VIEW v7("a*/;SELECT 12345;/*") AS SELECT 234;
+ /* v7("a**;SELECT 12345;/*") */}}
+ forcedelete test7.db
+ 
++# Ticket 1a15ea1851: A .schema pattern that includes a schema name
++# must match objects in that schema.
++forcedelete test8.db test8b.db
++do_test shell1-3.21.8 {
++  catchcmd "test8.db" {
++CREATE TABLE t8(x);
++ATTACH 'test8b.db' AS aux;
++CREATE TABLE aux.t9(y);
++.schema main.t8
++.schema MAIN.T8
++.schema aux.*
++.schema aux.t8
++  }
++} {0 {CREATE TABLE t8(x);
++CREATE TABLE t8(x);
++CREATE TABLE aux.t9(y);}}
++forcedelete test8.db test8b.db
++
+ # .separator STRING  Change column separator used by output and .import
+ do_test shell1-3.22.1 {
+   catchcmd "test.db" ".separator"

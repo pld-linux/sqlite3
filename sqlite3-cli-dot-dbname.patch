@@ -1,0 +1,191 @@
+# a db file name starting with "." and a letter is taken for a dot-command (3.55.0 regression)
+
+From fa24754896f2466c15dff111a1be5065b97957d6 Mon Sep 17 00:00:00 2001
+From: stephan <stephan@noemail.net>
+Date: Fri, 18 Dec 2026 01:39:49 +0000
+Subject: [PATCH] CLI shell: fix a regression in 3.55.0 ([3c48444aff12f680])
+ which caused db named starting with a dot followed by a lower-case a..z to be
+ interpreted as malformed dot-commands. Reported in
+ [forum:a1eae92b0d4e3103|forum post 2026-12-18T01:17:17Z].
+
+Upstream: https://github.com/sqlite/sqlite/commit/50502b347d80b92b460132944e33719b13802632
+---
+ src/shell.c.in   | 18 +++++++++++++++++-
+ test/shell1.test | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/src/shell.c.in b/src/shell.c.in
+index 9eb2297..315048f 100644
+--- a/src/shell.c.in
++++ b/src/shell.c.in
+@@ -5370,6 +5370,22 @@ static int isScriptFile(const char *z, int bLeaveUninit){
+   return 0;
+ }
+ 
++/*
++** Return true if the command-line argument z[] looks like a dot-command
++** rather than the name of a database file.  A dot-command begins with
++** "." and a lower-case letter, and the rest of its first word contains
++** only letters, digits, and underscores, optionally followed by ";".
++** Thus ".help" and ".read x.sql" are dot-commands, but ".tup/db" and
++** ".x.db" are filenames.
++*/
++static int isDotCommandArg(const char *z){
++  int i;
++  if( z[0]!='.' || z[1]<'a' || z[1]>'z' ) return 0;
++  for(i=2; IsAlnum(z[i]) || z[i]=='_'; i++){}
++  if( z[i]==';' ) i++;
++  return z[i]==0 || IsSpace(z[i]);
++}
++
+ #ifndef SQLITE_OMIT_DESERIALIZE
+ /*
+ ** Reconstruct an in-memory database using the output from the "dbtotxt"
+@@ -15268,7 +15284,7 @@ int SQLITE_CDECL main(int argc, char **argv){
+     if( z[0]!='-' || i>nOptsEnd ){
+       if( data.aAuxDb->zDbFilename==0
+        && !bTestMode
+-       && (z[0]!='.' || !(z[1]>='a' && z[1]<='z'))
++       && !isDotCommandArg(z)
+        && !isScriptFile(z,1)
+       ){
+         data.aAuxDb->zDbFilename = z;
+diff --git a/test/shell1.test b/test/shell1.test
+index 7dea59f..b880a47 100644
+--- a/test/shell1.test
++++ b/test/shell1.test
+@@ -1507,4 +1507,32 @@ do_test shell1-14.2 {
+ SELECT 'ok';}] 0
+ } {1}
+ 
++#----------------------------------------------------------------------------
++# Forum post a1eae92b0d, 2026-12-18.
++# A database filename that begins with "." is not a dot-command unless
++# its first word looks like a dot-command name.
++#
++forcedelete .shell1dir .x.db
++file mkdir .shell1dir
++do_test shell1-15.1 {
++  catchcmd .shell1dir/db {CREATE TABLE t1(x); SELECT 'ok';}
++} {0 ok}
++do_test shell1-15.2 {
++  file exists .shell1dir/db
++} {1}
++do_test shell1-15.3 {
++  catchcmd .x.db {CREATE TABLE t1(x); SELECT 'ok';}
++} {0 ok}
++do_test shell1-15.4 {
++  file exists .x.db
++} {1}
++do_test shell1-15.5 {
++  forcedelete {.print ok}
++  list [catchcmd {{.print ok}} {}] [file exists {.print ok}]
++} {{0 ok} 0}
++do_test shell1-15.6 {
++  list [catchcmd {{.tables;}} {}] [file exists {.tables;}]
++} {{0 {}} 0}
++forcedelete .shell1dir .x.db
++
+ finish_test
+From 21d03003f6f374e215268595d24bea05f45d5c23 Mon Sep 17 00:00:00 2001
+From: stephan <stephan@noemail.net>
+Date: Fri, 18 Dec 2026 09:48:06 +0000
+Subject: [PATCH] Extend the partial fix [99c6ea4eef] such that it will only
+ ever match a genuine built-in command name (with caveats). This scans the
+ global help text for a candidate match or prefix match, but undocumented
+ commands and aliases are not in that text so are not considered to be
+ commands for this purpose. Similarly, a db file named ".tab" looks a command
+ name (prefix it with ./ to disambiguate). i.e. There's still some room for
+ improvement here.
+
+Upstream: https://github.com/sqlite/sqlite/commit/bac828292606ec0c6f6d6554fa926e350869362c
+---
+ src/shell.c.in   | 25 +++++++++++++++++++++----
+ test/shell1.test | 34 +++++++++++++++++++++++++++++++++-
+ 2 files changed, 54 insertions(+), 5 deletions(-)
+
+diff --git a/src/shell.c.in b/src/shell.c.in
+index 315048f..124b8c7 100644
+--- a/src/shell.c.in
++++ b/src/shell.c.in
+@@ -5375,15 +5375,32 @@ static int isScriptFile(const char *z, int bLeaveUninit){
+ ** rather than the name of a database file.  A dot-command begins with
+ ** "." and a lower-case letter, and the rest of its first word contains
+ ** only letters, digits, and underscores, optionally followed by ";".
+-** Thus ".help" and ".read x.sql" are dot-commands, but ".tup/db" and
+-** ".x.db" are filenames.
++** In addition, that first word must be the name of a command listed
++** in azHelp[], or a prefix of such a name.  Thus ".help", ".q", and
++** ".read x.sql" are dot-commands, but ".tup/db", ".x.db", and ".tup"
++** are filenames.
++**
++** Aliases of commands that are not listed in azHelp[], such as
++** ".indices", are taken to be filenames.
+ */
+ static int isDotCommandArg(const char *z){
+-  int i;
++  int i, n;
++  size_t j;
+   if( z[0]!='.' || z[1]<'a' || z[1]>'z' ) return 0;
+   for(i=2; IsAlnum(z[i]) || z[i]=='_'; i++){}
++  n = i;
+   if( z[i]==';' ) i++;
+-  return z[i]==0 || IsSpace(z[i]);
++  if( z[i]!=0 && !IsSpace(z[i]) ) return 0;
++  for(j=0; j<ArraySize(azHelp); j++){
++    /* Undocumented commands begin with "," instead of "." */
++    const char *zH = azHelp[j];
++    if( (zH[0]=='.' || zH[0]==',')
++     && cli_strncmp(zH+1, z+1, n-1)==0
++    ){
++      return 1;
++    }
++  }
++  return 0;
+ }
+ 
+ #ifndef SQLITE_OMIT_DESERIALIZE
+diff --git a/test/shell1.test b/test/shell1.test
+index b880a47..cfdd444 100644
+--- a/test/shell1.test
++++ b/test/shell1.test
+@@ -1533,6 +1533,38 @@ do_test shell1-15.5 {
+ do_test shell1-15.6 {
+   list [catchcmd {{.tables;}} {}] [file exists {.tables;}]
+ } {{0 {}} 0}
+-forcedelete .shell1dir .x.db
++
++# A name that looks like a dot-command but is not the name of a
++# command is a filename.
++#
++forcedelete .tup {.tup;} .tab
++do_test shell1-15.7 {
++  list [catchcmd .tup {CREATE TABLE t1(x); SELECT 'ok';}] [file exists .tup]
++} {{0 ok} 1}
++do_test shell1-15.8 {
++  set res [catchcmd {{.tup;}} {CREATE TABLE t1(x); SELECT 'ok';}]
++  list $res [file exists {.tup;}]
++} {{0 ok} 1}
++do_test shell1-15.9 {
++  list [catchcmd .tables {}] [file exists .tables]
++} {{0 {}} 0}
++
++# Undocumented commands, which begin with "," in azHelp[], are
++# still dot-commands.
++#
++do_test shell1-15.10 {
++  forcedelete .show
++  set res [catchcmd .show {}]
++  list [lindex $res 0] [regexp {echo: off} [lindex $res 1]] [file exists .show]
++} {0 1 0}
++
++# Abbreviations of command names are dot-commands.  The testrunner.tcl
++# script depends on this when it runs "sqlite3 X.sql .q".
++#
++do_test shell1-15.11 {
++  forcedelete .tab .q
++  list [catchcmd .tab {}] [file exists .tab] [catchcmd .q {}] [file exists .q]
++} {{0 {}} 0 {0 {}} 0}
++forcedelete .shell1dir .x.db .tup {.tup;} .tab .q
+ 
+ finish_test

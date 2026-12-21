@@ -1,0 +1,67 @@
+# every .parameter subcommand returns an error, so the CLI stops before the SQL that follows it (3.55.0 regression)
+
+From c574cf97d5d3d405b23d6923c2f8f79346ca3a78 Mon Sep 17 00:00:00 2001
+From: drh <>
+Date: Thu, 10 Dec 2026 16:22:44 +0000
+Subject: [PATCH] Fix the CLI so that successful ".parameter" commands do not
+ report an error. Regression caused by [d2ad6f7b68].  Reported by
+ [bugs:/info/2026-12-10T15:24:42Z|bug 2026-12-10T15:24:42Z].
+
+Upstream: https://github.com/sqlite/sqlite/commit/dba2ea50ac26e893b482628b6bbcc7ccf4ef339a
+---
+ src/shell.c.in   | 11 ++++++-----
+ test/shell1.test | 21 +++++++++++++++++++++
+ 2 files changed, 27 insertions(+), 5 deletions(-)
+
+diff --git a/src/shell.c.in b/src/shell.c.in
+index 9bc3f83..4004d92 100644
+--- a/src/shell.c.in
++++ b/src/shell.c.in
+@@ -12196,11 +12196,12 @@ static int do_meta_command(const char *zLine, ShellState *p){
+       shell_check_oom(zSql);
+       sqlite3_exec(p->db, zSql, 0, 0, 0);
+       sqlite3_free(zSql);
+-    }else
+-    /* If no command name matches, show a syntax error */
+-    parameter_syntax_error:
+-    showHelp(p->out, "parameter");
+-    rc = 1;
++    }else{
++      /* If no command name matches, show a syntax error */
++      parameter_syntax_error:
++      showHelp(p->out, "parameter");
++      rc = 1;
++    }
+   }else
+ 
+   if( c=='p' && n>=3 && cli_strncmp(azArg[0], "print", n)==0 ){
+diff --git a/test/shell1.test b/test/shell1.test
+index efbaf51..f801e23 100644
+--- a/test/shell1.test
++++ b/test/shell1.test
+@@ -1468,4 +1468,25 @@ do_test shell1-13.1 {
+ } {0 ok}
+ forcedelete empty.db
+ 
++#----------------------------------------------------------------------------
++# https://sqlite.org/bugs/info/e7981a8497c2b336
++# A successful .parameter command must not report an error.  With -bail,
++# an error would stop the script before the final SELECT.
++#
++do_test shell1-14.1 {
++  catchcmd {-bail :memory:} {.parameter init
++.parameter set :x 5
++SELECT :x;
++.parameter list
++.parameter unset :x
++.parameter clear
++SELECT 'ok';}
++} {0 {5
++:x 5
++ok}}
++do_test shell1-14.2 {
++  lindex [catchcmd {-bail :memory:} {.parameter bogus
++SELECT 'ok';}] 0
++} {1}
++
+ finish_test

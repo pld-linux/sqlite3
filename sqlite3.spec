@@ -35,7 +35,7 @@ Summary:	SQLite3 library
 Summary(pl.UTF-8):	Biblioteka SQLite3
 Name:		sqlite3
 Version:	%{ver}
-Release:	1
+Release:	2
 Epoch:		1
 License:	Public Domain
 Group:		Libraries
@@ -44,6 +44,15 @@ Source0:	https://www.sqlite.org/2026/sqlite-src-%{vnum}.zip
 # Source0-md5:	85c4d0943c64543b6b1406ba4fa0ebae
 Source1:	https://www.sqlite.org/2026/sqlite-doc-%{vnum}.zip
 # Source1-md5:	7bb126f261405a681f9da17fe51351a9
+Patch0:		%{name}-cli-parameter-rc.patch
+Patch1:		%{name}-cli-schema-dbname.patch
+Patch2:		CVE-2026-152923.patch
+Patch3:		CVE-2026-154741.patch
+Patch4:		CVE-2026-154740-154742.patch
+Patch5:		CVE-2026-154739.patch
+Patch6:		%{name}-cli-safe-mode.patch
+Patch7:		%{name}-readonly-schema-injection.patch
+Patch8:		%{name}-cli-dot-dbname.patch
 URL:		https://www.sqlite.org/
 %{?with_icu:BuildRequires:	libicu-devel}
 %{!?with_readline:BuildRequires:	libedit-devel}
@@ -215,6 +224,15 @@ treść, która jest publikowana na stronie SQLite.
 
 %prep
 %setup -q -a 1 -n sqlite-src-%{vnum}
+%patch -P0 -p1
+%patch -P1 -p1
+%patch -P2 -p1
+%patch -P3 -p1
+%patch -P4 -p1
+%patch -P5 -p1
+%patch -P6 -p1
+%patch -P7 -p1
+%patch -P8 -p1
 %{__mv} sqlite-doc-%{vnum} html
 
 if [ "$(cat VERSION)" != "%{version}" ]; then
